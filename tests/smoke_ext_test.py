@@ -1431,3 +1431,504 @@ int main(void) {
 '''
     c = Path(d) / 'intro_test.c'
     exe = Path(d) / 'intro_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # A pak without the file raises no page, and /tips stays on the wire.
+    harness = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "smoke_ext_intro.h"
+
+/* The log stub: the parse speaks even when the file is missing. */
+#include <stdarg.h>
+#include <string.h>
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: a pak without the file. */
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name; (void)size;
+    return NULL;
+}
+
+int main(void) {
+    assert(!smoke_ext_intro_available());
+    assert(smoke_ext_intro_get(0) == NULL);
+    /* Without a page the /tips command goes to the wire. */
+    assert(!smoke_ext_intro_intercept_chat("/tips"));
+    assert(!smoke_ext_intro_take_request());
+    /* The missing file speaks once too. */
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode intro: no TowerDefense/store/intro.txt, the page stays down") == 0);
+    puts("Mode intro without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'intro_missing_test.c'
+    exe = Path(d) / 'intro_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # The store's cards: the catalogue stands, the pak's words override,
+    # a line the catalogue does not know is passed over.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+
+/* The model stub: every load stamps its running index into voxel_count
+   and names its path, so a dress or a square names the file it wore. */
+static int reload_calls;
+static char reload_paths[64][96];
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    (void)orig_scale;
+    snprintf(reload_paths[reload_calls < 64 ? reload_calls : 0],
+             sizeof(reload_paths[0]), "%s", path);
+    kv6->voxels = (void*)(intptr_t)1;
+    kv6->voxel_count = 701 + reload_calls;
+    reload_calls++;
+    return 0;
+}
+struct kv6_t model_semi = { NULL, 0, 0.05F };
+struct kv6_t model_smg = { NULL, 0, 0.05F };
+struct kv6_t model_shotgun = { NULL, 0, 0.05F };
+struct kv6_t model_spade = { NULL, 0, 0.05F };
+struct kv6_t model_grenade = { NULL, 0, 0.05F };
+
+/* One store body, the bytes after the packet id: the sub byte, then
+   the purse and the pairs the wire carries. */
+static size_t put_store(uint8_t* p, const uint8_t* owned, int owned_count) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_STORE;
+    p[n++] = 0; p[n++] = 0; /* zedcred */
+    p[n++] = 0; p[n++] = 0; /* wave, phase */
+    p[n++] = 0; p[n++] = 0; /* core hp */
+    p[n++] = 0; p[n++] = 0; /* core max hp */
+    p[n++] = 0; p[n++] = 0; p[n++] = 0; /* weapon, grenades, blocks */
+    p[n++] = (uint8_t)owned_count;
+    for(int k = 0; k < owned_count; ++k) { p[n++] = owned[2 * k]; p[n++] = owned[2 * k + 1]; }
+    p[n++] = 0; /* no prices */
+    p[n++] = 0; p[n++] = 0; p[n++] = 0; p[n++] = 0; /* the core's cell */
+    return n;
+}
+
+int main(void) {
+    stub_file = "# a comment the shelf passes over\r\n"
+        "smg | SMG | Fast and light. | 20\r\n"
+        "unknown | Nothing | The catalogue does not know it. | 1\r\n"
+        "hp1 | Tough skin I | +25 max health. | 15\r\n"
+        "rifle_dmg1 | Rifle: heavy round | +1 damage band, rifle.\r\n";
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(it->price == 0);
+    assert(it->shown == 0); /* the granted guns have no card */
+    it = smoke_ext_store_item(1);
+    assert(it && strcmp(it->sku, "smg") == 0);
+    assert(strcmp(it->name, "SMG") == 0);
+    assert(strcmp(it->desc, "Fast and light.") == 0);
+    assert(it->price == 20);
+    it = smoke_ext_store_item(11);
+    assert(it && strcmp(it->sku, "hp1") == 0);
+    assert(strcmp(it->desc, "+25 max health.") == 0);
+    assert(it->category == SMOKE_STORE_PERKS);
+    assert(it->shown == 0); /* the perks keep their wire place, no card */
+    it = smoke_ext_store_item(3);
+    assert(it && strcmp(it->name, "Rifle: heavy round") == 0);
+    assert(it->price == 25); /* the price field left out stands */
+    it = smoke_ext_store_item(18);
+    assert(it && strcmp(it->sku, "repair") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(22);
+    assert(it && strcmp(it->sku, "turret1") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(25);
+    assert(it && strcmp(it->sku, "rifle_lvl1") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(it->shown == 0); /* tier 1 is granted at spawn */
+    it = smoke_ext_store_item(26);
+    assert(it && strcmp(it->sku, "rifle_lvl2") == 0);
+    assert(it->shown == 1 && it->price == 100);
+    it = smoke_ext_store_item(35);
+    assert(it && strcmp(it->sku, "rpg") == 0);
+    assert(it->shown == 1 && it->price == 400);
+    it = smoke_ext_store_item(33);
+    assert(it && strcmp(it->sku, "spade_lvl2") == 0);
+    assert(it->shown == 1 && it->price == 300);
+    it = smoke_ext_store_item(37);
+    assert(it && strcmp(it->sku, "smg_lvl4") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(it->shown == 1 && it->price == 500);
+    assert(smoke_ext_store_item(38) == NULL && smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: 3 cards read from TowerDefense/store/items.txt") == 0);
+
+    /* The card squares: the tiers' own models, nothing for the rest. */
+    assert(smoke_ext_store_thumb(0) == NULL);
+    assert(smoke_ext_store_thumb(-1) == NULL && smoke_ext_store_thumb(38) == NULL);
+    struct kv6_t* thumb = smoke_ext_store_thumb(26);
+    assert(thumb && strcmp(reload_paths[0],
+           "TowerDefense/kv6/WeaponMods/RifleLvl2/Weapon.kv6") == 0);
+    assert(smoke_ext_store_thumb(26) == thumb); /* tried once */
+    thumb = smoke_ext_store_thumb(34);
+    assert(thumb && strcmp(reload_paths[1],
+           "TowerDefense/kv6/WeaponMods/SpadeLvl3/Spade.kv6") == 0);
+
+    /* The dresses: nothing owned, nothing worn, and no store heard. */
+    assert(smoke_ext_store() == NULL);
+    assert(smoke_ext_store_dress(0) == NULL);
+    smoke_ext_set_negotiated(true);
+    uint8_t pkt[64];
+    uint8_t owned[4] = { 26, 1, 34, 1 }; /* rifle tier 2, spade tier 3 */
+    size_t n = put_store(pkt, owned, 2);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_store() != NULL);
+    struct kv6_t* dress = smoke_ext_store_dress(0);
+    assert(dress && strcmp(reload_paths[2],
+           "TowerDefense/kv6/WeaponMods/RifleLvl2/Weapon.kv6") == 0);
+    assert(smoke_ext_store_dress(1) == NULL); /* the SMG owns nothing */
+    dress = smoke_ext_store_dress(3);
+    assert(dress && strcmp(reload_paths[3],
+           "TowerDefense/kv6/WeaponMods/SpadeLvl3/Spade.kv6") == 0);
+    /* A higher rung bought later wears over the lower one. */
+    uint8_t owned2[6] = { 26, 1, 36, 1, 34, 1 }; /* rifle tier 4 joins */
+    n = put_store(pkt, owned2, 3);
+    assert(smoke_ext_receive(pkt, n));
+    dress = smoke_ext_store_dress(0);
+    assert(dress && strcmp(reload_paths[4],
+           "TowerDefense/kv6/WeaponMods/RifleLvl4/Weapon.kv6") == 0);
+    /* The tier 1 rungs are granted at spawn: the floor is worn. */
+    uint8_t owned3[2] = { 25, 1 };
+    n = put_store(pkt, owned3, 1);
+    assert(smoke_ext_receive(pkt, n));
+    dress = smoke_ext_store_dress(0);
+    assert(dress && strcmp(reload_paths[5],
+           "TowerDefense/kv6/WeaponMods/RifleLvl1/Weapon.kv6") == 0);
+    puts("Mode store cards tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_test.c'
+    exe = Path(d) / 'store_cards_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    str(root / 'src/smoke_ext.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # Without a pak the catalogue stands on its own.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+
+/* The model stub: no store was heard here, so nothing ever loads, but
+   the links the dress asks for stand. */
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    (void)kv6; (void)path; (void)orig_scale;
+    return 0;
+}
+struct kv6_t model_semi = { NULL, 0, 0.05F };
+struct kv6_t model_smg = { NULL, 0, 0.05F };
+struct kv6_t model_shotgun = { NULL, 0, 0.05F };
+struct kv6_t model_spade = { NULL, 0, 0.05F };
+struct kv6_t model_grenade = { NULL, 0, 0.05F };
+int main(void) {
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->price == 0);
+    assert(it->shown == 0);
+    it = smoke_ext_store_item(35);
+    assert(it && strcmp(it->sku, "rpg") == 0);
+    assert(strcmp(it->name, "RPG-7") == 0);
+    assert(it->price == 400);
+    assert(it->shown == 1);
+    assert(strcmp(it->desc, "The grenade's own tier.") == 0);
+    assert(smoke_ext_store_dress(0) == NULL); /* no store heard */
+    assert(smoke_ext_store_thumb(26) == NULL); /* the pak gives no file */
+    assert(smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: no TowerDefense/store/items.txt, the catalogue stands") == 0);
+    puts("Mode store without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_missing_test.c'
+    exe = Path(d) / 'store_cards_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    str(root / 'src/smoke_ext.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+# The outfit phase wires into the player chain like the phases before it:
+# the picks go through the helper, the corpse keeps the outfit it died
+# in, the handlers store raw ids, and the boss kick lands on the local
+# velocity.
+player_c = (root / 'src/player.c').read_text()
+assert '#include "smoke_ext_outfits.h"' in player_c
+for part_name in ('SMOKE_OUTFIT_DEAD', 'SMOKE_OUTFIT_HEAD', 'SMOKE_OUTFIT_TORSO',
+                  'SMOKE_OUTFIT_TORSOC', 'SMOKE_OUTFIT_ARMS', 'SMOKE_OUTFIT_LEG',
+                  'SMOKE_OUTFIT_LEGC', 'SMOKE_OUTFIT_LEGRIGHT', 'SMOKE_OUTFIT_LEGRIGHTC'):
+    assert 'smoke_ext_outfits_part(p->outfit, id, ' + part_name in player_c
+assert 'smoke_ext_outfits_part(c->outfit, c->player_id, SMOKE_OUTFIT_DEAD' in player_c
+assert 'corpses[slot].outfit = p->outfit;' in player_c
+assert 'zombie_team' not in player_c
+assert 'return outfit == 1 ? 1 : 0;' not in player_c
+assert 'player_outfit_overrides[player_id] = outfit;' in player_c
+assert 'player_team_outfits[team] = outfit;' in player_c
+player_h = (root / 'src/player.h').read_text()
+corpse_entry = player_h[player_h.index('struct CorpseEntry'): ]
+corpse_entry = corpse_entry[: corpse_entry.index('};')]
+assert 'unsigned char outfit;' in corpse_entry
+outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'TowerDefense/kv6/Player/%s/%s' in outfits_c
+# The zombie outfits carry their own tools, and the store dresses the
+# local player's guns with the tiers the wire says are owned.
+assert 'smoke_ext_outfits_tool(unsigned char outfit, int player_id)' in outfits_c
+assert 'Pickaxe.kv6' in outfits_c and 'Spade.kv6' in outfits_c
+assert '#include "smoke_ext_store.h"' in player_c
+assert 'smoke_ext_outfits_tool(p->outfit, id)' in player_c
+assert player_c.count('smoke_ext_store_dress(') == 5
+assert player_c.count('id == local_player_id') >= 4
+assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
+assert outfits_c.count('0.1F') == 1
+assert 'log_info("Outfit set %s: %d/%d parts"' in outfits_c
+network_c = (root / 'src/network.c').read_text()
+assert '#define PACKET_CRUSH_KICK_ID 40' in network_c
+assert 'static void read_PacketCrushKick' in network_c
+assert 'packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;' in network_c
+assert 'p->physics.velocity.x += kick[0];' in network_c
+assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in network_c
+cmake4 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_outfits.c' in cmake4
+dev2 = (root / 'dev.sh').read_text()
+assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/kv6/Player' in dev2 and 'ZombieGrunt1' in dev2
+gitignore = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' not in gitignore
+
+# The store phase: the sixth sub lights the HUD, and the pak's own words
+# ride the /tips command off the wire.
+smoke_h2 = (root / 'src/smoke_ext.h').read_text()
+assert '#define SMOKE_SUB_STORE 6' in smoke_h2
+assert 'const struct smoke_store* smoke_ext_store(void);' in smoke_h2
+smoke_c2 = (root / 'src/smoke_ext.c').read_text()
+assert 'case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);' in smoke_c2
+assert 'return store.received ? &store : NULL;' in smoke_c2
+intro_h2 = (root / 'src/smoke_ext_intro.h').read_text()
+assert 'SMOKE_INTRO_CARD' in intro_h2 and 'SMOKE_INTRO_HEADING' in intro_h2
+assert 'smoke_ext_intro_intercept_chat' in intro_h2
+intro_c2 = (root / 'src/smoke_ext_intro.c').read_text()
+assert 'TowerDefense/store/intro.txt' in intro_c2
+assert '"/tips"' in intro_c2
+hud_c2 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_intro.h"' in hud_c2
+assert 'hud_td_render(scalef);' in hud_c2
+assert 'td_page_piece' in hud_c2
+assert 'smoke_ext_store()' in hud_c2
+assert 'ZC %d' in hud_c2
+network_c2 = (root / 'src/network.c').read_text()
+assert '#include "smoke_ext_intro.h"' in network_c2
+assert 'smoke_ext_intro_intercept_chat(text)) return;' in network_c2
+cmake5 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_intro.c' in cmake5
+dev3 = (root / 'dev.sh').read_text()
+assert 'STORE_ASSETS' in dev3 and 'resources/TowerDefense/store' in dev3 and 'intro.txt' in dev3
+gitignore2 = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' not in gitignore2
+
+# The page stands upright in the GL's own coordinates and the cards
+# carry their heads.
+outfits_c2 = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'smoke_ext_outfits_intro_head' in outfits_c2
+assert '{"Healer", 5},' in outfits_c2
+hud_c3 = (root / 'src/hud.c').read_text()
+assert 'texture_draw_empty(0.0F, page_h, page_w, page_h);' in hud_c3
+assert 'static void td_head_render(' in hud_c3
+assert 'smoke_ext_outfits_intro_head(name);' in hud_c3
+assert 'matrix_ortho(matrix_projection, 0.0, settings.window_width' in hud_c3
+assert 'matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);' in hud_c3
+assert 'float page_top = page_h - 44.0F * scalef;' in hud_c3
+assert 'font_centered(page_w * 0.5F, 26.0F, 16.0F,' in hud_c3
+assert 'window_height - 30.0F * scalef' in hud_c3
+outfits_h3 = (root / 'src/smoke_ext_outfits.h').read_text()
+assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3
+assert 'glx_use_default_shader();' in hud_c3
+assert 'glx_batch2d_flush();' in hud_c3
+assert 'kv6_render(head, 0);' in hud_c3
+
+
+# The store's window: the pak's cards, the wire's prices, /buy to the server.
+store_h2 = (root / 'src/smoke_ext_store.h').read_text()
+assert '#define SMOKE_STORE_CATALOG 38' in store_h2
+assert 'SMOKE_STORE_GUNS = 0' in store_h2
+assert 'unsigned char shown;' in store_h2
+assert 'struct kv6_t* smoke_ext_store_thumb(int index);' in store_h2
+assert 'struct kv6_t* smoke_ext_store_dress(int gun);' in store_h2
+store_c2 = (root / 'src/smoke_ext_store.c').read_text()
+assert 'TowerDefense/store/items.txt' in store_c2
+assert 'Mode store: %d cards read from TowerDefense/store/items.txt' in store_c2
+assert 'Mode store: no TowerDefense/store/items.txt, the catalogue stands' in store_c2
+assert 'TowerDefense/kv6/WeaponMods/%s' in store_c2
+assert '{35, 4, 1, "GrenadeRPG", "Weapon.kv6"}' in store_c2
+assert '{26, 0, 2, "RifleLvl2", "Weapon.kv6"}' in store_c2
+hud_c4 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_store.h"' in hud_c4
+assert 'td_store_render(scalef);' in hud_c4
+assert 'static bool td_store_near_core(' in hud_c4
+assert 'td_store_near_core(td_store)' in hud_c4
+# The single shelf: the tiers alone, no tabs, their squares drawn.
+assert 'td_store_tab' not in hud_c4
+assert 'if(!it || !it->shown)' in hud_c4
+assert 'smoke_ext_store_thumb(i)' in hud_c4
+assert 'td_head_render(thumb,' in hud_c4
+assert '"/buy %s"' in hud_c4
+assert 'network_send_chat(CHAT_ALL, cmd);' in hud_c4
+assert 'td_store_open || chat_input_mode != CHAT_NO_INPUT' in hud_c4
+assert 'td_store_click((float)x, (float)y);' in hud_c4
+# The menu key stands the store up in the pie's place near the core.
+assert hud_c4.count('td_store_near_core(td_store)') == 2
+assert "the store stands up in the pie's place" in hud_c4
+assert 'td_store_close();' in hud_c4
+cmake6 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_store.c' in cmake6
+
+# The boss phase: the wire's balls drawn as their parts. The parse rides
+# the main parser, the models sit in the TowerDefense tree, and the
+# wiring is one line each in main.c. The tentacles, the blood, the death
+# burst and the damage numbers wait on their own passes.
+assert '#define SMOKE_SUB_BOSS_FULL 7' in smoke_h2
+assert 'struct smoke_boss {' in smoke_h2
+assert 'void smoke_ext_boss_update(float dt);' in smoke_h2
+assert 'void smoke_ext_boss_render(void);' in smoke_h2
+assert 'case SMOKE_SUB_BOSS_FULL: return parse_boss_full(data + 1, len - 1);' in smoke_c2
+assert 'case SMOKE_SUB_BOSS_MOVE: return parse_boss_move(data + 1, len - 1);' in smoke_c2
+assert 'case SMOKE_SUB_BOSS_DAMAGE: return parse_boss_damage(data + 1, len - 1);' in smoke_c2
+boss_c = (root / 'src/smoke_ext_boss.c').read_text()
+assert 'TowerDefense/kv6/Player/%s/%s' in boss_c
+assert '"ZombieGrunt1", "ZombieGrunt2", "ZombieGrunt3", "ZombieBoomer",' in boss_c
+assert 'matrix_pointAt(matrix_model, ox, oy, oz);' in boss_c
+assert 'map_object_visible' in boss_c
+assert 'BOSS_RADIUS = 2.8f' in boss_c
+main_c3 = (root / 'src/main.c').read_text()
+assert main_c3.count('smoke_ext_boss_update(PHYSICS_STEP_TIME);') == 1
+assert main_c3.count('smoke_ext_boss_render();') == 1
+cmake7 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_boss.c' in cmake7
+
+# The mode's assets stand under one TowerDefense folder.
+dev4 = (root / 'dev.sh').read_text()
+assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/kv6/WeaponMods' in dev4
+assert 'resources/TowerDefense/wav/Turrets' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/wav/FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/kv6/Turrets' in dev4
+assert 'resources/TowerDefense/kv6/Player' in dev4
+assert 'resources/TowerDefense/store' in dev4
+assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
+gitignore3 = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' not in gitignore3
+assert 'resources/kv6/TowerDefense/' not in gitignore3
+
+# The mode's whole asset tree rides git: every folder stands as a skeleton
+# so the assets have a home on every clone, web upload or not. A folder only
+# needs the marker while it is empty; once dev.sh or an upload fills it, git
+# keeps it on the strength of its files.
+for d in (root / 'resources' / 'TowerDefense').rglob('*'):
+    if d.is_dir() and not any(d.iterdir()):
+        assert (d / '.gitkeep').exists(), str(d)
