@@ -2,7 +2,7 @@
 on:
   workflow_dispatch:
   push:
-    branches: [ci/beta-build]
+    branches: [ci/beta-build, main]
 
 jobs:
   build:
@@ -63,17 +63,19 @@ jobs:
           cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
           make -j$(nproc)
 
-      # The whole test suite, the same loop dev.sh runs, on the same MSYS2
-      # toolchain the players' builds use: a harness that compiles or an
-      # assert that holds on a dev machine must hold here too. A failed
-      # test reddens the job (the release still ships whatever built, its
-      # own job runs even on failure), and the log names the failures.
-      - name: Run test suite (Windows)
+      # The smoke suite, the same test dev.sh runs by default, on the same
+      # MSYS2 toolchain the players' builds use. The rest of tests/ stays a
+      # local dev.sh "test" mode affair: many harnesses need a desktop
+      # machine (audio, local servers, dev-only libs), so CI gates on the
+      # smoke suite only. A failed test reddens the job (the release still
+      # ships whatever built, its own job runs even on failure), and the
+      # log names the failures.
+      - name: Run smoke test (Windows)
         if: matrix.platform == 'windows'
         shell: msys2 {0}
         run: |
           failed=""
-          for t in tests/*_test.py; do
+          for t in tests/smoke_ext_test.py; do
             echo "-- $t"
             if python3 "$t"; then :; else echo "!! FAILED: $t"; failed="$failed $t"; fi
           done
@@ -119,7 +121,8 @@ jobs:
           mkdir -p build
           cd build
           cmake -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(nproc)
+   
+       make -j$(nproc)
 
       - name: Bundle shared libraries (Linux)
         if: matrix.platform == 'linux'
@@ -162,7 +165,8 @@ jobs:
           # was never copied, so verify the bundle contents directly: any link
           # the release still expects from the user's machine is a failure.
           unbundled=0
-          for f in client lib/*.so*; do
+    
+      for f in client lib/*.so*; do
             [ -f "$f" ] || continue
             for dep in $(ldd "$f" 2>/dev/null | grep '=> /' | awk '{print $3}'); do
               if ! is_baseline "$dep"; then
@@ -212,7 +216,8 @@ jobs:
             curl -L -o glew.tgz https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
             tar xzf glew.tgz
             cmake -S glew-2.2.0/build/cmake -B glew-build $COMMON -DBUILD_SHARED_LIBS=OFF -DBUILD_UTILS=OFF
-            cmake --build glew-build
+         
+   cmake --build glew-build
             cmake --install glew-build
           fi
 
@@ -264,7 +269,8 @@ jobs:
             path=$(otool -L client | awk -v l="lib$lib" '$1 ~ l {print $1}')
             [ -n "$path" ] && cp -n "$path" lib/
           done
-          changed=1
+          chan
+ged=1
           while [ "$changed" = "1" ]; do
             changed=0
             for f in lib/*.dylib; do
@@ -323,7 +329,8 @@ jobs:
       - name: Checkout your fork
         uses: actions/checkout@v4
 
-      - name: Sync upstream KyroSpades
+      - name: S
+ync upstream KyroSpades
         uses: ./.github/actions/upstream-sync
 
       - name: Ensure Android asset script exists
@@ -370,7 +377,8 @@ jobs:
       - name: Install Android NDK + CMake
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          yes | "$SDKMANAGE
+R" --licenses > /dev/null || true
           "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Cache Android native deps
@@ -416,7 +424,8 @@ jobs:
             cmake --install libdeflate-build
           fi
 
-          # openal-soft (static, OpenSL ES backend) — sound support
+ 
+         # openal-soft (static, OpenSL ES backend) — sound support
           if [ ! -f "$DEPS/lib/libopenal.a" ]; then
             curl -L -o openal.tar.gz https://github.com/kcat/openal-soft/archive/refs/tags/1.23.1.tar.gz
             tar xzf openal.tar.gz
@@ -464,7 +473,8 @@ jobs:
           KS_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
-          chmod +x gradlew
+   
+       chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
       - name: Collect APK
@@ -534,7 +544,8 @@ jobs:
     name: Create GitHub Release
     # Run even when one platform's build fails: a broken macOS/iOS job must not
     # block the users on the platforms that did build.
-    needs: [build, build-android, build-ios]
+    needs: [build, build-an
+droid, build-ios]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
